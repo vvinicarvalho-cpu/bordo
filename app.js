@@ -3,7 +3,7 @@
   'use strict';
 
   const C = window.BORDO_CONFIG || {};
-  const VERSAO = '2.0.0';
+  const VERSAO = '2.1.0';
   const K = { token: 'bordo.token', user: 'bordo.user', dados: 'bordo.dados2', fila: 'bordo.fila2', tema: 'bordo.tema' };
 
   // =========================================================== utilidades
@@ -385,7 +385,7 @@
   function render() {
     if (!state.token) { $app.innerHTML = telaLogin(); return; }
     if (!state.dados) { $app.innerHTML = '<div class="boot"><div><div class="spinner" style="margin:0 auto"></div><p class="muted" style="margin-top:14px">Carregando a planilha…</p></div></div>'; return; }
-    const telas = { inicio: telaInicio, cartoes: telaCartoes, lancar: telaLancar, historico: telaHistorico, dicas: telaDicas, cartaoForm: telaCartaoForm };
+    const telas = { inicio: telaInicio, cartoes: telaCartoes, lancar: telaLancar, historico: telaHistorico, dicas: telaDicas, cartaoForm: telaCartaoForm, importar: telaImportar, conferir: telaConferir };
     $app.innerHTML = topo() + (telas[state.tela] || telaInicio)() + tabbar();
     if (state.tela === 'inicio') desenharGrafico12();
   }
@@ -407,7 +407,7 @@
   }
 
   function tabbar() {
-    const t = state.tela === 'cartaoForm' ? 'cartoes' : state.tela;
+    const t = state.tela === 'cartaoForm' ? 'cartoes' : (state.tela === 'importar' || state.tela === 'conferir') ? 'lancar' : state.tela;
     const tab = (id, ic, nome) => '<button class="tab" data-a="tela" data-v="' + id + '"' + (t === id ? ' aria-current="page"' : '') + '>' + ic + nome + '</button>';
     return '<nav class="tabbar" aria-label="Navegação"><div class="in five">' + tab('inicio', I.home, 'Início') + tab('cartoes', I.card, 'Cartões') +
       '<button class="tab add" data-a="novo"' + (t === 'lancar' ? ' aria-current="page"' : '') + ' aria-label="Lançar"><span class="plus">' + I.plus + '</span></button>' +
@@ -657,7 +657,8 @@
     h += '<section class="card"><div class="card-head"><h2>Fatura de ' + mesNome(state.cartaoYm) + ' ' + ymY(state.cartaoYm) + '</h2><b class="num">' + brl(s.fat(state.cartaoYm)) + '</b></div>' +
       '<p class="sub">' + itens.length + ' itens' + (c.venc ? ' · vence em ' + pad(c.venc) + '/' + pad(ymM(state.cartaoYm)) : '') + '</p>' +
       (itens.length ? '<div class="list flat">' + itens.map(itemLista).join('') + '</div>' : '<div class="empty">Nada nesta fatura.</div>') + '</section>';
-    h += '<div class="actions-row"><button class="btn" data-a="novo-cartao" data-v="' + esc(c.nome) + '">Lançar neste cartão</button><button class="btn ghost" data-a="cartao-editar" data-v="' + esc(c.id) + '">Editar cartão</button></div>';
+    h += '<div class="actions-row"><button class="btn" data-a="novo-cartao" data-v="' + esc(c.nome) + '">Lançar neste cartão</button><button class="btn ghost" data-a="cartao-editar" data-v="' + esc(c.id) + '">Editar cartão</button></div>' +
+      '<button class="btn ghost" style="margin-bottom:12px" data-a="importar" data-v="fatura" data-k="' + esc(c.nome) + '">📄 Importar fatura em PDF</button>';
     return h;
   }
 
@@ -753,7 +754,8 @@
     const card = cartaoPorNome(f.cartao);
 
     let h = '<form class="form" data-form="lancar" novalidate>' +
-      (f.id ? '<div class="page-head"><button class="icon-btn" type="button" data-a="cancelar-edicao" aria-label="Voltar">' + I.back + '</button><h1>Editar lançamento</h1></div>' : '') +
+      (f.id ? '<div class="page-head"><button class="icon-btn" type="button" data-a="cancelar-edicao" aria-label="Voltar">' + I.back + '</button><h1>Editar lançamento</h1></div>'
+        : '<button type="button" class="import-cta" data-a="importar"><span>📄</span><span><b>' + (state.imp && state.imp.resultado ? 'Continuar conferência da importação' : 'Importar extrato ou fatura (PDF)') + '</b><small>' + (state.imp && state.imp.resultado ? state.imp.resultado.itens.length + ' itens aguardando você' : 'A IA lê o PDF e organiza tudo para você conferir') + '</small></span></button>') +
       '<div class="seg" role="group" aria-label="Tipo"><button type="button" data-a="tipo" data-v="D" aria-pressed="' + !receita + '">Despesa</button><button type="button" data-a="tipo" data-v="R" aria-pressed="' + receita + '">Receita</button></div>' +
       '<div class="amount"><label for="f-valor">' + (parc && n > 1 && f.modoValor === 'parcela' ? 'Valor de cada parcela' : 'Valor') + '</label>' +
       '<div class="wrap"><span class="cur">R$</span><input id="f-valor" data-f="valor" inputmode="decimal" autocomplete="off" placeholder="0,00" value="' + esc(f.valor) + '"></div></div>';
@@ -918,6 +920,297 @@
     return h;
   }
 
+  // =========================================================== importação de PDF (extrato / fatura)
+  const K_IMP = 'bordo.importacao';
+  state.imp = store.get(K_IMP, null);
+  function salvarImp() { store.set(K_IMP, state.imp && state.imp.resultado ? state.imp : null); }
+
+  function novaImportacao(tipo, cartao) {
+    const ativos = cartoes().filter(c => c.ativo);
+    const card = cartaoPorNome(cartao) || (ativos.length === 1 ? ativos[0] : null);
+    state.imp = { etapa: 'escolher', tipo: tipo || 'fatura', cartao: card ? card.nome : '', titular: state.user === 'Mariana' ? 'Mariana' : 'Vlad',
+      arquivo: '', senha: false, erro: '', progresso: '', resultado: null, filtro: 'todos' };
+  }
+
+  // --- leitor de PDF (pdf.js embutido em /vendor, carregado só quando precisa)
+  let pdfjsPromise = null;
+  function carregarPdfJs() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    if (!pdfjsPromise) pdfjsPromise = new Promise((ok, falha) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/pdf.min.js';
+      s.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; ok(window.pdfjsLib); };
+      s.onerror = () => { pdfjsPromise = null; falha(new Error('Não consegui carregar o leitor de PDF. Confira a internet e tente de novo.')); };
+      document.head.appendChild(s);
+    });
+    return pdfjsPromise;
+  }
+
+  /** Reconstrói as linhas da página a partir das posições do texto. */
+  function linhasDaPagina(items) {
+    const linhas = [];
+    items.filter(it => it.str && it.str.trim()).forEach(it => {
+      const x = it.transform[4], y = it.transform[5];
+      let l = linhas.find(z => Math.abs(z.y - y) <= 2.5);
+      if (!l) { l = { y, partes: [] }; linhas.push(l); }
+      l.partes.push({ x, s: it.str, w: it.width || 0 });
+    });
+    linhas.sort((a, b) => b.y - a.y);
+    return linhas.map(l => {
+      l.partes.sort((a, b) => a.x - b.x);
+      let out = '', fim = null;
+      l.partes.forEach(p => { if (fim !== null) out += p.x - fim > 12 ? '   ' : (p.x - fim > 1.5 ? ' ' : ''); out += p.s; fim = p.x + p.w; });
+      return out.replace(/\s+$/, '');
+    }).join('\n');
+  }
+
+  /** Mascara dados pessoais antes de mandar para a IA. */
+  function mascarar(t) {
+    return t
+      .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, '[CPF]')
+      .replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, m => m)                          // CNPJ de loja fica (ajuda a identificar)
+      .replace(/\b(?:\d{4}[ .-]?){3}(\d{4})\b/g, '**** $1')                                  // número de cartão: só os 4 finais
+      .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]')
+      .replace(/(\(?\b\d{2}\)?\s?)?\b9\d{4}[-\s]?\d{4}\b/g, '[telefone]')
+      .replace(/\b(ag(ê|e)ncia|ag\.?)\s*:?\s*\d{3,5}(-\d)?/gi, '$1 [agência]')
+      .replace(/\b(conta|c\/c|cc)\s*(corrente)?\s*:?\s*[\d.]{4,}-?[\dxX]?\b/gi, '$1 [conta]')
+      .replace(/\b\d{9,}\b/g, m => '…' + m.slice(-3));                                         // códigos longos (autenticação, conta)
+  }
+
+  async function extrairPdf(bytes, senha) {
+    const lib = await carregarPdfJs();
+    let doc;
+    try { doc = await lib.getDocument({ data: bytes.slice(), password: senha || undefined, isEvalSupported: false }).promise; }
+    catch (e) {
+      if (e && e.name === 'PasswordException') throw Object.assign(new Error(e.code === 2 ? 'Senha incorreta. Tente de novo.' : 'Este PDF tem senha.'), { senha: true });
+      throw new Error('Não consegui abrir este PDF. Ele está corrompido ou não é um PDF.');
+    }
+    const paginas = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      state.imp.progresso = 'Lendo página ' + i + ' de ' + doc.numPages + '…'; atualizarProgresso();
+      const pg = await doc.getPage(i);
+      paginas.push(linhasDaPagina((await pg.getTextContent()).items));
+    }
+    const temTexto = paginas.join('').replace(/\s/g, '').length > 80;
+    let imagens = [];
+    if (!temTexto) {                    // PDF escaneado: manda as páginas como imagem
+      for (let i = 1; i <= Math.min(doc.numPages, 10); i++) {
+        state.imp.progresso = 'PDF escaneado: preparando página ' + i + '…'; atualizarProgresso();
+        const pg = await doc.getPage(i), vp = pg.getViewport({ scale: 1.6 });
+        const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+        await pg.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        imagens.push(cv.toDataURL('image/jpeg', 0.72).split(',')[1]);
+      }
+    }
+    return { paginas: paginas.map((t, i) => '--- Página ' + (i + 1) + ' ---\n' + mascarar(t)), imagens, n: doc.numPages };
+  }
+
+  function dividir(paginas, max) {
+    const partes = []; let atual = '';
+    paginas.forEach(p => { if (atual && (atual + p).length > max) { partes.push(atual); atual = ''; } atual += (atual ? '\n' : '') + p; });
+    if (atual) partes.push(atual);
+    return partes;
+  }
+
+  async function processarArquivo(file, senha) {
+    const imp = state.imp;
+    if (!file && !imp.bytes) return;
+    if (file) {
+      if (file.size > 25 * 1024 * 1024) { imp.erro = 'PDF grande demais (máximo 25 MB).'; render(); return; }
+      imp.arquivo = file.name; imp.bytes = new Uint8Array(await file.arrayBuffer());
+    }
+    imp.erro = ''; imp.senha = false; imp.etapa = 'lendo'; imp.progresso = 'Abrindo o PDF…'; render();
+    try {
+      const pdf = await extrairPdf(imp.bytes, senha);
+      const partes = pdf.imagens.length ? [''] : dividir(pdf.paginas, 28000);
+      const juntos = { doc: {}, itens: [], modelo: '' };
+      for (let i = 0; i < partes.length; i++) {
+        imp.progresso = partes.length > 1 ? 'A IA está lendo a parte ' + (i + 1) + ' de ' + partes.length + '…' : 'A IA está lendo o documento…'; atualizarProgresso();
+        const r = await api('lerDocumento', { tipo: imp.tipo, cartao: imp.cartao, titular: imp.titular, texto: partes[i], imagens: pdf.imagens, parte: i + 1, partes: partes.length });
+        juntos.modelo = r.modelo;
+        Object.keys(r.doc || {}).forEach(k => { if (r.doc[k] && !juntos.doc[k]) juntos.doc[k] = r.doc[k]; });
+        juntos.itens = juntos.itens.concat(r.itens || []);
+      }
+      delete imp.bytes;
+      prepararConferencia(juntos);
+    } catch (e) {
+      if (e.senha) { imp.etapa = 'escolher'; imp.senha = true; imp.erro = e.message; render(); const s = document.getElementById('imp-senha'); if (s) s.focus(); return; }
+      if (e.auth) { sair(true); return; }
+      imp.etapa = 'escolher'; imp.erro = e.rede ? 'Sem conexão. A leitura precisa de internet.' : e.message; delete imp.bytes; render();
+    }
+  }
+
+  function atualizarProgresso() { const el = document.getElementById('imp-prog'); if (el) el.textContent = state.imp.progresso; }
+
+  function prepararConferencia(r) {
+    const imp = state.imp, cats = mapaCats();
+    const card = cartaoPorNome(imp.cartao);
+    const resp = imp.tipo === 'fatura' ? (card && card.titular ? card.titular : imp.titular) : imp.titular;
+    const fxDoc = imp.tipo === 'fatura' && r.doc.vencimento ? r.doc.vencimento.slice(0, 7) : '';
+    const fx = fxDoc || (imp.tipo === 'fatura' ? ymStr(faturaAtual(card)) : '');
+    const padraoData = imp.tipo === 'fatura' ? fx + '-01' : (r.doc.fim || isoHoje());
+    imp.resultado = {
+      doc: r.doc, modelo: r.modelo, fx, fxDoPdf: !!fxDoc, resp,
+      itens: r.itens.map((x, i) => {
+        const cat = cats.get(x.c);
+        return { i, sel: !x.ign, d: x.d || padraoData, semData: !x.d, ds: x.ds || 'Sem descrição', v: x.v, c: cat ? x.c : (x.t === 'R' ? 'Outras receitas' : 'Outros gastos'),
+          f: imp.tipo === 'fatura' ? 'Crédito' : (x.f === 'Crédito' ? 'Débito' : x.f), pa: x.pa, pt: x.pt, ign: x.ign, motivo: x.motivo, p: resp, dup: false };
+      })
+    };
+    marcarDuplicados();
+    imp.etapa = 'conferir'; imp.filtro = 'todos';
+    salvarImp();
+    state.tela = 'conferir'; render(); window.scrollTo(0, 0);
+  }
+
+  /** Procura itens que parecem já estar lançados (desmarca por padrão). */
+  function marcarDuplicados() {
+    const imp = state.imp, R = imp.resultado;
+    const movs = movimentos().filter(m => !m.pend);
+    const lanc = (state.dados && state.dados.lanc) || [];
+    const fxYm = R.fx ? ymDeStr(R.fx) : null;
+    const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+    R.itens.forEach(it => {
+      const antes = it.dup;
+      let dup = false;
+      if (imp.tipo === 'fatura' && it.pt > 1 && fxYm !== null) {
+        dup = movs.some(m => m.ym === fxYm && m.n === it.pt && Math.abs(m.valor - it.v) < 0.06 && m.tipo === 'D' && (!m.cartao || m.cartao === imp.cartao));
+      } else {
+        dup = lanc.some(l => Math.abs(l.v - it.v) < 0.011 && dias(l.d, it.d) <= 3 && (imp.tipo !== 'fatura' || !l.k || l.k === imp.cartao));
+      }
+      it.dup = dup;
+      if (dup && !antes && it.sel) it.sel = false;
+    });
+  }
+
+  function itemParaLancamento(it) {
+    const imp = state.imp, R = imp.resultado;
+    const fatura = imp.tipo === 'fatura';
+    let n = 1, v = it.v, ds = it.ds;
+    if (fatura && it.pa && it.pt && it.pt > 1) {
+      n = it.pt - it.pa + 1; v = Math.round(it.v * n * 100) / 100;
+      ds += n > 1 ? ' (parc. ' + it.pa + ' a ' + it.pt + ' de ' + it.pt + ')' : ' (parc. ' + it.pt + ' de ' + it.pt + ')';
+    }
+    return { d: it.d, c: it.c, ds, v, f: fatura ? 'Crédito' : it.f, n, k: fatura ? imp.cartao : '', fx: fatura ? R.fx : '', p: it.p };
+  }
+
+  function telaImportar() {
+    if (!state.imp) novaImportacao();
+    const imp = state.imp;
+    if (imp.resultado && imp.etapa === 'conferir') return telaConferir();
+    const ativos = cartoes().filter(c => c.ativo);
+    let h = '<div class="page-head"><button class="icon-btn" data-a="imp-voltar" aria-label="Voltar">' + I.back + '</button><h1>Importar PDF</h1></div>';
+    if (imp.etapa === 'lendo') {
+      return h + '<div class="card imp-loading"><div class="spinner"></div><b id="imp-prog">' + esc(imp.progresso) + '</b><p class="tiny">' + esc(imp.arquivo) + '</p><p class="tiny">Pode levar até um minuto em faturas longas. Não feche o app.</p></div>';
+    }
+    h += '<div class="card"><h2>Marco zero</h2><p class="sub" style="margin:0">Suba as faturas de cada cartão e os extratos de cada conta, um PDF por vez. A IA lê, categoriza e você confere antes de lançar.</p>' +
+      '<ol class="steps"><li>Comece pelas <b>faturas</b> dos cartões</li><li>Depois os <b>extratos</b> das contas (o pagamento da fatura é ignorado sozinho)</li><li>Itens que parecem já lançados chegam desmarcados</li></ol></div>';
+    h += '<div class="form"><div class="field"><span class="lbl">Que PDF é este?</span><div class="seg">' +
+      '<button type="button" data-a="imp-tipo" data-v="fatura" aria-pressed="' + (imp.tipo === 'fatura') + '">Fatura do cartão</button>' +
+      '<button type="button" data-a="imp-tipo" data-v="extrato" aria-pressed="' + (imp.tipo === 'extrato') + '">Extrato da conta</button></div></div>';
+    if (imp.tipo === 'fatura') {
+      h += '<div class="field"><span class="lbl">De qual cartão?</span>' + (ativos.length ? '<div class="chips">' + ativos.map(c => '<button type="button" class="chip" data-a="imp-cartao" data-v="' + esc(c.nome) + '" aria-pressed="' + (c.nome === imp.cartao) + '"><i class="dotc" style="background:' + esc(c.cor) + '"></i>' + esc(c.nome) + '</button>').join('') + '</div>'
+        : '<button type="button" class="chip strong" data-a="cartao-novo">+ Cadastrar um cartão primeiro</button>') + '</div>';
+    } else {
+      h += '<div class="field"><span class="lbl">Conta de quem?</span><div class="chips">' + ['Vlad', 'Mariana'].map(u => '<button type="button" class="chip" data-a="imp-titular" data-v="' + u + '" aria-pressed="' + (imp.titular === u) + '">' + u + '</button>').join('') + '</div></div>';
+    }
+    const pronto = imp.tipo === 'extrato' || imp.cartao;
+    if (imp.senha) {
+      h += '<div class="field"><label for="imp-senha">Senha do PDF</label><input id="imp-senha" class="input" type="password" autocomplete="off" placeholder="Muitos bancos usam parte do CPF">' +
+        '<p class="tiny" style="margin:2px">A senha só é usada aqui no aparelho para abrir o arquivo; não é enviada.</p></div>' +
+        '<button type="button" class="btn" data-a="imp-senha">Abrir com a senha</button>';
+    } else {
+      h += '<label class="file-btn' + (pronto ? '' : ' disabled') + '"><input type="file" id="imp-file" accept="application/pdf,.pdf"' + (pronto ? '' : ' disabled') + '>' +
+        '<span>📄</span><b>Escolher o PDF</b><small>' + (pronto ? 'Arquivos, iCloud, e-mail ou app do banco' : 'Escolha o cartão primeiro') + '</small></label>';
+    }
+    if (imp.erro) h += '<div class="err" style="text-align:left">' + esc(imp.erro) + '</div>';
+    h += '<p class="tiny privacy">🔒 Só o texto do PDF é enviado para a IA, com CPF, números de cartão, conta, e-mail e telefone mascarados no próprio aparelho.</p></div>';
+    return h;
+  }
+
+  function telaConferir() {
+    const imp = state.imp;
+    if (!imp || !imp.resultado) { state.tela = 'importar'; return telaImportar(); }
+    const R = imp.resultado, cats = mapaCats();
+    const fatura = imp.tipo === 'fatura';
+    const sel = R.itens.filter(x => x.sel);
+    const somaSel = soma(sel, x => (x.c && (cats.get(x.c) || {}).t === 'R' ? -1 : 1) * x.v);
+    const lidos = R.itens.filter(x => !x.ign);
+    const estornos = soma(R.itens.filter(x => x.ign && /estorno|devolu|cancelad|reembols/i.test(x.motivo + ' ' + x.ds) && !/pagamento|saldo|limite/i.test(x.motivo + ' ' + x.ds)), x => x.v);
+    const somaLida = soma(lidos, x => ((cats.get(x.c) || {}).t === 'R' ? -1 : 1) * x.v) - estornos;
+    const nDup = R.itens.filter(x => x.dup).length, nIgn = R.itens.filter(x => x.ign).length;
+    let h = '<div class="page-head"><button class="icon-btn" data-a="imp-voltar" aria-label="Voltar">' + I.back + '</button><h1>Conferir importação</h1></div>';
+    h += '<section class="card"><div class="tiny">' + esc(imp.arquivo) + (R.doc.banco ? ' · ' + esc(R.doc.banco) : '') + '</div>' +
+      '<h2 style="margin-top:4px">' + (fatura ? 'Fatura · ' + esc(imp.cartao) : 'Extrato · conta de ' + esc(imp.titular)) + '</h2>';
+    if (fatura) {
+      const fx = ymDeStr(R.fx);
+      h += '<div class="fatura-box" style="margin-top:10px"><div><small>Fatura de</small><b>' + MESES[ymM(fx) - 1] + ' ' + ymY(fx) + '</b><span class="tiny">' + (R.fxDoPdf ? 'pelo vencimento lido no PDF' : 'não achei o vencimento: confira') + '</span></div>' +
+        '<div class="fx-btns"><button type="button" data-a="imp-fx" data-v="-1" aria-label="Mês anterior">' + I.left + '</button><button type="button" data-a="imp-fx" data-v="1" aria-label="Próximo mês">' + I.right + '</button></div></div>';
+    } else if (R.doc.inicio || R.doc.fim) {
+      h += '<p class="sub" style="margin:6px 0 0">Período: ' + (R.doc.inicio ? dataLonga(R.doc.inicio) : '?') + ' a ' + (R.doc.fim ? dataLonga(R.doc.fim) : '?') + '</p>';
+    }
+    if (fatura && R.doc.total) {
+      const dif = Math.abs(somaLida - R.doc.total);
+      h += '<div class="check ' + (dif <= 1 ? 'ok' : 'warn') + '">' + (dif <= 1 ? '✅ Soma dos itens lidos bate com o total da fatura (' + brl(R.doc.total) + ')' : '⚠️ Itens lidos somam ' + brl(somaLida) + ', mas o total da fatura é ' + brl(R.doc.total) + '. Diferença de ' + brl(dif) + ': confira se faltou algo.') + '</div>';
+    }
+    h += '<div class="imp-stats"><span><b>' + R.itens.length + '</b> lidos</span><span><b>' + sel.length + '</b> marcados</span>' + (nDup ? '<span><b>' + nDup + '</b> já lançados?</span>' : '') + (nIgn ? '<span><b>' + nIgn + '</b> ignorados</span>' : '') + '</div>' +
+      '<div class="field" style="margin-top:12px"><span class="lbl">Responsável (todos)</span><div class="chips">' + ((state.dados && state.dados.responsaveis) || []).map(x => '<button type="button" class="chip" data-a="imp-resp" data-v="' + esc(x) + '" aria-pressed="' + (R.resp === x) + '">' + esc(x) + '</button>').join('') + '</div></div></section>';
+    const chip = (v, t) => '<button class="chip" data-a="imp-filtro" data-v="' + v + '" aria-pressed="' + (imp.filtro === v) + '">' + t + '</button>';
+    h += '<div class="filters">' + chip('todos', 'Todos') + chip('sel', 'Marcados') + (nDup ? chip('dup', 'Já lançados?') : '') + (nIgn ? chip('ign', 'Ignorados') : '') + chip('outros', 'Em "Outros"') +
+      '<button class="chip" data-a="imp-marcar" data-v="1">Marcar todos</button><button class="chip" data-a="imp-marcar" data-v="0">Desmarcar todos</button></div>';
+    const visiveis = R.itens.filter(x => imp.filtro === 'sel' ? x.sel : imp.filtro === 'dup' ? x.dup : imp.filtro === 'ign' ? x.ign : imp.filtro === 'outros' ? /^Outr/.test(x.c) : true);
+    h += visiveis.length ? '<div class="list">' + visiveis.map(it => {
+      const cat = cats.get(it.c) || {}, rec = cat.t === 'R';
+      const tags = (it.pt > 1 ? '<span class="tag">' + it.pa + '/' + it.pt + '</span>' : '') + (it.dup ? '<span class="tag wait">já lançado?</span>' : '') + (it.ign ? '<span class="tag">' + esc(it.motivo || 'ignorado') + '</span>' : '') + (it.semData ? '<span class="tag wait">sem data</span>' : '');
+      return '<div class="imp-item' + (it.sel ? '' : ' off') + '"><button class="ck" data-a="imp-sel" data-v="' + it.i + '" aria-pressed="' + it.sel + '" aria-label="Marcar ' + esc(it.ds) + '"></button>' +
+        '<button class="imp-main" data-a="imp-editar" data-v="' + it.i + '"><span class="t">' + esc(it.ds) + tags + '</span><span class="s">' + it.d.split('-').reverse().slice(0, 2).join('/') + ' · ' + (cat.i || '❓') + ' ' + esc(it.c) + (imp.tipo === 'extrato' ? ' · ' + esc(it.f) : '') + '</span></button>' +
+        '<span class="v num' + (rec ? ' rec' : '') + '">' + (rec ? '+' : '') + brl(it.v) + '</span></div>';
+    }).join('') + '</div>' : '<div class="card"><div class="empty">Nada neste filtro.</div></div>';
+    const parcelados = sel.filter(x => fatura && x.pt > 1 && x.pt > x.pa).length;
+    h += '<div class="imp-foot">' + (parcelados ? '<p class="tiny">' + parcelados + ' compra(s) parcelada(s): entram as parcelas desta fatura em diante, e o app já projeta as próximas.</p>' : '') +
+      '<button class="btn" data-a="imp-salvar"' + (sel.length && !state.salvando ? '' : ' disabled') + '>' + (state.salvando ? 'Lançando…' : 'Lançar ' + sel.length + ' ' + (sel.length === 1 ? 'item' : 'itens') + ' · ' + brl(Math.abs(somaSel))) + '</button>' +
+      '<button class="btn ghost" data-a="imp-descartar">Descartar esta importação</button></div>';
+    return h;
+  }
+
+  function abrirEdicaoItem(i) {
+    const it = state.imp.resultado.itens[i];
+    if (!it) return;
+    const cat = mapaCats().get(it.c) || {};
+    const formas = state.imp.tipo === 'extrato' ? ['PIX', 'Débito', 'Boleto', 'Dinheiro'] : [];
+    abrirSheet('<h3>Ajustar item</h3><form class="form" data-form="impitem" data-i="' + i + '" style="margin-top:12px">' +
+      '<div class="field"><label for="ii-ds">Descrição</label><input id="ii-ds" class="input" maxlength="100" value="' + esc(it.ds) + '"></div>' +
+      '<div class="row2"><div class="field"><label for="ii-v">Valor' + (it.pt > 1 ? ' da parcela' : '') + '</label><input id="ii-v" class="input" inputmode="decimal" value="' + fmtValorInput(it.v) + '"></div>' +
+      '<div class="field"><label for="ii-d">Data</label><input id="ii-d" class="input" type="date" value="' + esc(it.d) + '"></div></div>' +
+      '<div class="field"><span class="lbl">Categoria</span><button type="button" class="cat-pick sel" data-a="imp-cat" data-v="' + i + '"><span class="ci">' + (cat.i || '❓') + '</span><span><b>' + esc(it.c) + '</b><small>' + esc(cat.g || '') + '</small></span><span class="chg">trocar</span></button></div>' +
+      (formas.length ? '<div class="field"><span class="lbl">Forma</span><div class="chips">' + formas.map(f => '<button type="button" class="chip" data-a="ii-forma" data-v="' + f + '" aria-pressed="' + (it.f === f) + '">' + f + '</button>').join('') + '</div></div>' : '') +
+      '<div class="field"><span class="lbl">Responsável</span><div class="chips">' + ((state.dados && state.dados.responsaveis) || []).map(x => '<button type="button" class="chip" data-a="ii-resp" data-v="' + esc(x) + '" aria-pressed="' + (it.p === x) + '">' + esc(x) + '</button>').join('') + '</div></div>' +
+      (it.pt > 1 ? '<p class="tiny">Parcela ' + it.pa + ' de ' + it.pt + ' nesta fatura: serão lançadas ' + (it.pt - it.pa + 1) + ' parcelas (total ' + brl(it.v * (it.pt - it.pa + 1)) + ').</p>' : '') +
+      '<button class="btn" type="submit">Salvar ajuste</button><button class="btn ghost" type="button" data-a="fechar">Cancelar</button></form>', { impItem: i });
+  }
+
+  async function salvarImportacao() {
+    const imp = state.imp, R = imp.resultado;
+    const sel = R.itens.filter(x => x.sel);
+    if (!sel.length) return;
+    if (imp.tipo === 'fatura' && !imp.cartao) return toast('Escolha o cartão.');
+    const itens = sel.map(itemParaLancamento);
+    if (!R.lote) { R.lote = uid(); salvarImp(); }
+    state.salvando = true; render();
+    try {
+      const r = await api('salvarLote', { lote: R.lote, itens });
+      const mesTxt = imp.tipo === 'fatura' ? ' na fatura de ' + ymCurto(ymDeStr(R.fx)) : '';
+      state.imp = null; salvarImp();
+      toast(r.gravados + ' lançamentos importados' + mesTxt + ' ✓');
+      await carregar(true);
+      if (imp.tipo === 'fatura') state.ym = ymDeStr(R.fx);
+      state.tela = 'inicio'; render(); window.scrollTo(0, 0);
+    } catch (e) {
+      if (e.auth) { sair(true); return; }
+      toast(e.rede ? 'Sem conexão. A importação continua salva aqui; tente de novo.' : e.message);
+    } finally { state.salvando = false; render(); }
+  }
+
   // =========================================================== folhas (bottom sheets)
   const $sheet = document.getElementById('sheet-root');
   let sheetCtx = null;
@@ -925,7 +1218,7 @@
     sheetCtx = ctx || null;
     $sheet.innerHTML = '<div class="scrim" data-a="fechar"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>' + html + '</div>';
   }
-  function fecharSheet() { $sheet.innerHTML = ''; sheetCtx = null; }
+  function fecharSheet() { $sheet.innerHTML = ''; sheetCtx = null; if (typeof pickerCb !== 'undefined') pickerCb = null; }
 
   function abrirDetalhe(id) {
     const m = movimentos().find(x => x.id === id);
@@ -957,14 +1250,17 @@
     }
   }
 
-  function abrirPicker() {
-    const tipo = state.form.tipo, cats = catsDoTipo(tipo);
+  let pickerCb = null;
+  function abrirPicker(tipoForcado, cb) {
+    pickerCb = cb || null;
+    const tipo = tipoForcado || state.form.tipo;
+    const cats = tipo === 'todos' ? ((state.dados && state.dados.categorias) || []) : catsDoTipo(tipo);
     const grupos = {};
     cats.forEach(c => (grupos[c.g] = grupos[c.g] || []).push(c));
     const html = '<h3>Escolha a categoria</h3><div class="search" style="margin-top:12px">' + I.search + '<input class="input" type="search" id="picker-q" placeholder="Buscar categoria…" autocomplete="off"></div>' +
       '<div id="picker-list">' + Object.entries(grupos).map(([g, cs]) => '<div class="pk-g" data-g="' + esc(g) + '"><div class="day">' + (GRUPO_ICONE[g] || '') + ' ' + esc(g) + '</div><div class="pk-grid">' +
         cs.map(c => '<button class="pk" data-a="cat" data-v="' + esc(c.c) + '" data-busca="' + esc((c.c + ' ' + g).toLowerCase()) + '"><span>' + c.i + '</span>' + esc(c.c) + '</button>').join('') + '</div></div>').join('') + '</div>' +
-      '<div class="actions" style="margin-top:16px"><button class="btn ghost" data-a="nova-cat">+ Criar categoria</button><button class="btn ghost" data-a="fechar">Fechar</button></div>';
+      '<div class="actions" style="margin-top:16px">' + (pickerCb ? '' : '<button class="btn ghost" data-a="nova-cat">+ Criar categoria</button>') + '<button class="btn ghost" data-a="fechar">Fechar</button></div>';
     abrirSheet(html, { picker: true });
   }
 
@@ -1002,7 +1298,7 @@
       '<div class="field" style="margin-bottom:18px"><span class="lbl">Tema</span><div class="chips">' + tema('auto', 'Automático') + tema('light', 'Claro') + tema('dark', 'Escuro') + '</div></div>' +
       '<div class="actions">' + (state.fila.length ? '<button class="btn ghost" data-a="sync">Sincronizar pendentes agora</button>' : '') +
       (C.PLANILHA_URL ? '<a class="btn ghost linkbtn" href="' + esc(C.PLANILHA_URL) + '" target="_blank" rel="noopener">Abrir a planilha</a>' : '') +
-      '<button class="btn ghost" data-a="sair">Sair deste aparelho</button><button class="btn" data-a="fechar">Fechar</button></div>');
+      '<button class="btn ghost" data-a="importar">📄 Importar extrato ou fatura</button><button class="btn ghost" data-a="sair">Sair deste aparelho</button><button class="btn" data-a="fechar">Fechar</button></div>');
   }
 
   // =========================================================== toast
@@ -1027,8 +1323,9 @@
       case 'login-user': state.loginUser = v; state.loginErro = ''; render(); { const p = document.getElementById('pin'); if (p) p.focus(); } break;
       // formulário de lançamento
       case 'tipo': f.tipo = v; f.cat = ''; if (v === 'R' && ehParcelavel(f.forma)) f.forma = 'PIX'; render(); break;
-      case 'cat': f.cat = v; fecharSheet(); render(); break;
+      case 'cat': if (pickerCb) { const cb = pickerCb; pickerCb = null; fecharSheet(); cb(v); } else { f.cat = v; fecharSheet(); render(); } break;
       case 'picker': abrirPicker(); break;
+      case 'fechar-picker': pickerCb = null; fecharSheet(); break;
       case 'nova-cat': abrirNovaCategoria(); break;
       case 'data': f.data = v; recalcFatura(); render(); break;
       case 'forma': f.forma = v; if (!ehParcelavel(v)) f.n = 1; if (v === 'Crédito') { if (!f.cartao) { const at = cartoes().filter(c => c.ativo); if (at.length === 1) f.cartao = at[0].nome; } f.fxManual = false; recalcFatura(); } render(); break;
@@ -1062,6 +1359,39 @@
         if (k === 'banco' && !cf.nome && v !== 'Outro') cf.nome = v + (cf.titular ? ' ' + (cf.titular === 'Mariana' ? 'Mari' : cf.titular) : '');
         const y = window.scrollY; render(); window.scrollTo(0, y); break;
       }
+      // importação de PDF
+      case 'importar':
+        if (state.imp && state.imp.resultado && !v) { state.imp.etapa = 'conferir'; irPara('conferir'); }
+        else { novaImportacao(v, el.dataset.k); irPara('importar'); }
+        break;
+      case 'imp-voltar': if (state.imp && !state.imp.resultado) state.imp = null; irPara('lancar'); break;
+      case 'imp-tipo': state.imp.tipo = v; state.imp.erro = ''; state.imp.senha = false; render(); break;
+      case 'imp-cartao': state.imp.cartao = v; render(); break;
+      case 'imp-titular': state.imp.titular = v; render(); break;
+      case 'imp-senha': { const sen = (document.getElementById('imp-senha') || {}).value || ''; if (!sen) { toast('Digite a senha.'); break; } processarArquivo(null, sen); break; }
+      case 'imp-fx': { const R = state.imp.resultado; R.fx = ymStr(ymDeStr(R.fx) + +v); R.fxDoPdf = false; marcarDuplicados(); salvarImp(); render(); break; }
+      case 'imp-resp': { const R = state.imp.resultado; R.resp = v; R.itens.forEach(x => { x.p = v; }); salvarImp(); render(); break; }
+      case 'imp-filtro': state.imp.filtro = v; render(); break;
+      case 'imp-marcar': { const imp = state.imp; imp.resultado.itens.filter(x => imp.filtro === 'sel' ? x.sel : imp.filtro === 'dup' ? x.dup : imp.filtro === 'ign' ? x.ign : imp.filtro === 'outros' ? /^Outr/.test(x.c) : true).forEach(x => { x.sel = v === '1'; }); salvarImp(); render(); break; }
+      case 'imp-sel': { const it = state.imp.resultado.itens[+v]; it.sel = !it.sel; salvarImp(); render(); break; }
+      case 'imp-editar': abrirEdicaoItem(+v); break;
+      case 'imp-cat': {
+        const i = +v, it = state.imp.resultado.itens[i];
+        const ds = document.getElementById('ii-ds'), vv = document.getElementById('ii-v'), dd = document.getElementById('ii-d');
+        if (ds) it.ds = ds.value.trim() || it.ds; if (vv && parseValor(vv.value) > 0) it.v = parseValor(vv.value); if (dd && dd.value) { it.d = dd.value; it.semData = false; }
+        abrirPicker('todos', c => { it.c = c; salvarImp(); render(); abrirEdicaoItem(i); });
+        break;
+      }
+      case 'ii-forma': case 'ii-resp': {
+        const it = state.imp.resultado.itens[sheetCtx.impItem];
+        it[a === 'ii-forma' ? 'f' : 'p'] = v;
+        el.parentNode.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === el)));
+        salvarImp(); break;
+      }
+      case 'imp-salvar': if (!state.salvando) salvarImportacao(); break;
+      case 'imp-descartar':
+        if (el.dataset.ok !== '1') { el.dataset.ok = '1'; el.className = 'btn danger'; el.textContent = 'Confirmar: descartar sem lançar'; break; }
+        state.imp = null; salvarImp(); toast('Importação descartada.'); irPara('lancar'); break;
       // menu
       case 'tema': store.set(K.tema, v); aplicarTema(); abrirMenu(); break;
       case 'sync': fecharSheet(); sincronizarFila(); break;
@@ -1094,6 +1424,7 @@
   });
   document.addEventListener('change', e => {
     const el = e.target;
+    if (el.id === 'imp-file' && el.files && el.files[0]) { processarArquivo(el.files[0]); return; }
     if (el.dataset.f === 'n') { state.form.n = Math.max(1, Math.min(72, parseInt(el.value, 10) || 1)); render(); }
     if (el.dataset.cf === 'ativo') state.cartaoForm.ativo = el.checked;
   });
@@ -1110,6 +1441,14 @@
     } else if (tipo === 'lancar') { if (!state.salvando) salvarLancamento(); }
     else if (tipo === 'cartao') { if (!state.salvando) salvarCartao(); }
     else if (tipo === 'novacat') criarCategoria(form);
+    else if (tipo === 'impitem') {
+      const it = state.imp.resultado.itens[+form.dataset.i];
+      const v = parseValor(form.querySelector('#ii-v').value), d = form.querySelector('#ii-d').value;
+      if (!(v > 0)) return toast('Valor inválido.');
+      it.ds = form.querySelector('#ii-ds').value.trim() || it.ds; it.v = v;
+      if (d) { it.d = d; it.semData = false; }
+      salvarImp(); fecharSheet(); render();
+    }
   });
 
   let resizeT = null;
@@ -1146,6 +1485,26 @@
       return ok({ id: c.id });
     }
     if (acao === 'excluirCartao') { const c = demo.cartoes.find(k => k.id === x.id); c.ativo = false; return ok({ arquivado: true }); }
+    if (acao === 'lerDocumento') {                       // simulação da IA: lê linhas "dd/mm descrição [nn/nn] valor"
+      window.__ultimoTexto = x.texto;
+      const txt = x.texto || '', venc = (txt.match(/vencimento[^\d]*(\d{2})\/(\d{2})\/(\d{4})/i) || []);
+      const total = (txt.match(/total da fatura[^\d]*([\d.]+,\d{2})/i) || [])[1];
+      const ano = venc[3] || '2026', itens = [];
+      txt.split('\n').forEach(l => {
+        const m = l.match(/^\s*(\d{2})\/(\d{2})\s+(.+?)\s+(?:(\d{2})\/(\d{2})\s+)?(-?)R?\$?\s*([\d.]+,\d{2})\s*$/);
+        if (!m) return;
+        const ds = m[3].trim(), v = +m[7].replace(/\./g, '').replace(',', '.'), neg = m[6] === '-' || /pagamento|estorno|crédito/i.test(ds);
+        const rec = x.tipo === 'extrato' && /recebid|salário|salario|credito/i.test(ds);
+        const cat = /ifood|restaurante/i.test(ds) ? 'Restaurante e delivery' : /posto|shell/i.test(ds) ? 'Combustível' : /uber|99/i.test(ds) ? 'Uber e 99' : /mercado|zona sul|guanabara/i.test(ds) ? 'Mercado' : /netflix|spotify/i.test(ds) ? 'Streaming' : /iof/i.test(ds) ? 'Juros, tarifas e outros' : /magazine|apple/i.test(ds) ? 'Eletrônicos' : rec ? (/sal/i.test(ds) ? 'Salário - Vlad' : 'Outras receitas') : 'Outros gastos';
+        itens.push({ d: ano + '-' + m[2] + '-' + m[1], ds, v, t: rec ? 'R' : 'D', f: x.tipo === 'fatura' ? 'Crédito' : (/pix/i.test(ds) ? 'PIX' : 'Débito'), c: cat,
+          pa: m[4] ? +m[4] : null, pt: m[5] ? +m[5] : null, ign: neg && !rec || /fatura/i.test(ds) && x.tipo === 'extrato', motivo: /fatura/i.test(ds) ? 'pagamento de fatura' : /estorno/i.test(ds) ? 'estorno' : neg ? 'pagamento da fatura anterior' : '' });
+      });
+      return ok({ modelo: 'demo', doc: { banco: 'Banco Teste', vencimento: venc[1] ? venc[3] + '-' + venc[2] + '-' + venc[1] : '', total: total ? +total.replace(/\./g, '').replace(',', '.') : null }, itens });
+    }
+    if (acao === 'salvarLote') {
+      x.itens.forEach(it => { const cat = demo.categorias.find(c => c.c === it.c); demo.lanc.push({ id: 'L' + uid(), d: it.d, t: cat ? cat.t : 'D', c: it.c, ds: it.ds, v: it.v, f: it.f, n: it.n || 1, k: it.k || '', fx: it.fx || '', p: it.p, por: state.user }); });
+      return ok({ gravados: x.itens.length });
+    }
     if (acao === 'novaCategoria') { demo.categorias.push({ g: x.categoria.g, c: x.categoria.c, i: x.categoria.i, t: x.categoria.t, nat: x.categoria.nat || 'Receita', meta: 0 }); return ok({}); }
     return ok({});
   }

@@ -1,5 +1,5 @@
 // Service worker: guarda o app no aparelho para abrir rápido e funcionar sem internet.
-const CACHE = 'bordo-v2.0.0';
+const CACHE = 'bordo-v2.1.0';
 const ARQUIVOS = ['./', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
